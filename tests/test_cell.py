@@ -34,7 +34,7 @@ def _rotation(seed=3):
 
 
 def test_parse_cell_json_and_errors():
-    cell = cellmod.parse_cell_json(json.dumps({"lattice": np.eye(3).tolist(), "pbc": True}))
+    cell = cellmod.parse_cell_json(json.dumps({"lattice": np.eye(3).tolist()}))
     assert cell.pbc == (True, True, True)
     assert np.allclose(cell.origin, 0)
     for bad in (
@@ -43,9 +43,28 @@ def test_parse_cell_json_and_errors():
         '{"lattice": [[1,0],[0,1]]}',
         '{"lattice": [[0,0,0],[0,1,0],[0,0,1]]}',
         '{"lattice": [[1,0,0],[0,1,0],[0,0,1]], "pbc": [true]}',
+        '{"lattice": [[1,0,0],[0,1,0],[0,0,1]], "pbc": true}',
     ):
         with pytest.raises(ValueError):
             cellmod.parse_cell_json(bad)
+
+
+def test_parse_cell_json_boundary_validation():
+    with pytest.raises(ValueError):
+        cellmod.parse_cell_json(json.dumps({"lattice": np.diag([1.0, 1.0, 5e-7]).tolist()}))
+    cell = cellmod.parse_cell_json(json.dumps({"lattice": np.diag([1.0, 1.0, 2e-6]).tolist()}))
+    assert np.allclose(cell.lattice, np.diag([1.0, 1.0, 2e-6]))
+    eye = np.eye(3).tolist()
+    for bad in (
+        {"lattice": eye, "pbc": [1, 1, 1]},
+        {"lattice": eye, "pbc": [True, True]},
+        {"lattice": eye, "pbc": None},
+        {"lattice": eye, "origin": None},
+        {"lattice": eye, "origin": [0.0, 0.0]},
+        {"lattice": eye, "origin": [0.0, 0.0, float("nan")]},
+    ):
+        with pytest.raises(ValueError):
+            cellmod.parse_cell_json(json.dumps(bad))
 
 
 def test_cell_round_trips_through_json():
