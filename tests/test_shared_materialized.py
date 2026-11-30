@@ -28,7 +28,7 @@ def test_materialized_source_matches_pinned_release(filename):
     canonical = source.read_text(encoding="utf-8")
     assert (PACKAGE_DIR / filename).read_text(encoding="utf-8") == canonical
     match = re.search(r'^SHARED_MODULE_VERSION = "([^"]+)"', canonical, re.MULTILINE)
-    assert match is not None and match.group(1) == version
+    assert match is not None and match.group(1) == version == "1.3.0"
 
 
 def test_materialized_files_are_not_committed():

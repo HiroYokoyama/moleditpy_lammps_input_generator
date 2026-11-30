@@ -104,14 +104,16 @@ def parse_cell_json(text: str, source: str = CELL_PROPERTY) -> CellInfo:
         origin = np.asarray(data.get("origin", [0.0, 0.0, 0.0]), dtype=float)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{source}: 'origin' must be three numbers") from exc
-    if origin.shape != (3,):
+    if origin.shape != (3,) or not np.all(np.isfinite(origin)):
         raise ValueError(f"{source}: 'origin' must be three numbers")
     pbc_raw = data.get("pbc", [True, True, True])
-    if isinstance(pbc_raw, bool):
-        pbc_raw = [pbc_raw] * 3
-    if not isinstance(pbc_raw, (list, tuple)) or len(pbc_raw) != 3:
+    if (
+        not isinstance(pbc_raw, (list, tuple))
+        or len(pbc_raw) != 3
+        or not all(isinstance(v, bool) for v in pbc_raw)
+    ):
         raise ValueError(f"{source}: 'pbc' must be three booleans")
-    pbc = tuple(bool(v) for v in pbc_raw)
+    pbc = tuple(pbc_raw)
     return CellInfo(lattice=lattice, origin=origin, pbc=pbc, source=source)  # type: ignore[arg-type]
 
 
@@ -139,7 +141,7 @@ def find_cif_viewer(main_window):
         if getattr(window, "structure", None) is not None:
             return window
         inner = window.widget() if hasattr(window, "widget") else None
-        if inner is not None and getattr(inner, "structure", None) is not None:
+        if inner is not None and hasattr(inner, "structure"):
             return inner
         return None
 
@@ -161,7 +163,7 @@ def find_cif_viewer(main_window):
         from PySide6.QtWidgets import QWidget
 
         for child in main_window.findChildren(QWidget):
-            if type(child).__name__ == "CifViewerWidget" and getattr(child, "structure", None):
+            if type(child).__name__ == "CifViewerWidget" and hasattr(child, "structure"):
                 return child
     except Exception as exc:  # noqa: BLE001  # pragma: no cover - host internals guard
         logger.debug("CIF Viewer widget scan failed: %s", exc)
