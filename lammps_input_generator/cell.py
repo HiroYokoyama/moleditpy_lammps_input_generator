@@ -24,6 +24,7 @@ import logging
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -44,6 +45,7 @@ class CellInfo:
     def to_json(self) -> str:
         return json.dumps(
             {
+                "version": 1,
                 "lattice": [[float(v) for v in row] for row in self.lattice],
                 "origin": [float(v) for v in self.origin],
                 "pbc": [bool(v) for v in self.pbc],
@@ -92,6 +94,11 @@ def parse_cell_json(text: str, source: str = CELL_PROPERTY) -> CellInfo:
         raise ValueError(f"{source} is not valid JSON") from exc
     if not isinstance(data, dict):
         raise ValueError(f"{source} must be a JSON object")  # noqa: TRY004
+    version = data.get("version", 1)
+    if type(version) is not int or version != 1:
+        raise ValueError(
+            f"{source}: unsupported cell record version {version!r}; this plugin reads version 1"
+        )
     try:
         lattice = np.asarray(data["lattice"], dtype=float)
     except (KeyError, TypeError, ValueError) as exc:
@@ -134,6 +141,16 @@ def find_cif_viewer(main_window):
     """Locate the CIF Viewer plugin's widget (it is another plugin's window)."""
     if main_window is None:
         return None
+
+    api = getattr(main_window, "moleditpy_cif_viewer", None)
+    if isinstance(getattr(api, "api_version", None), int) and api.api_version >= 1:
+        # CIF Viewer 2.1.0+: its public API.  None means no structure is shown.
+        try:
+            structure = api.structure()
+        except Exception as exc:  # noqa: BLE001  # pragma: no cover - other plugin's failure
+            logger.debug("CIF Viewer API structure() failed: %s", exc)
+            return None
+        return None if structure is None else SimpleNamespace(structure=structure)
 
     def _holder(window):
         if window is None:
