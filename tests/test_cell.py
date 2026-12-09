@@ -209,3 +209,35 @@ def test_cif_viewer_lookup_through_plugin_manager():
     cell = cellmod.cell_from_viewer(MainWindow())
     assert cell is not None and cell.lattice[1, 1] == 4
     assert cellmod.cell_from_viewer(None) is None
+
+
+class _CifViewerApi:
+    api_version = 1
+
+    def __init__(self, structure):
+        self._structure = structure
+
+    def structure(self):
+        return self._structure
+
+
+def test_cif_viewer_public_api_is_preferred():
+    from types import SimpleNamespace
+
+    structure = object()
+    stale = SimpleNamespace(structure=object())
+    window = SimpleNamespace(
+        moleditpy_cif_viewer=_CifViewerApi(structure),
+        plugin_manager=SimpleNamespace(plugin_windows={"CIF Viewer": {"cif_viewer_panel": stale}}),
+    )
+    assert cellmod.find_cif_viewer(window).structure is structure
+    assert cellmod.find_cif_viewer(SimpleNamespace(moleditpy_cif_viewer=_CifViewerApi(None))) is None
+
+
+def test_cell_record_version():
+    info = cellmod.parse_cell_json(json.dumps({"lattice": np.eye(3).tolist()}))
+    assert json.loads(info.to_json())["version"] == 1
+    assert cellmod.parse_cell_json(json.dumps({"version": 1, "lattice": np.eye(3).tolist()}))
+    for version in (2, "1", 1.0, True, None):
+        with pytest.raises(ValueError, match="version"):
+            cellmod.parse_cell_json(json.dumps({"version": version, "lattice": np.eye(3).tolist()}))
