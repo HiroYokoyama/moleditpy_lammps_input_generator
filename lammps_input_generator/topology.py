@@ -434,6 +434,8 @@ def build_from_mdff(
                 label = "-".join(tlabels[x] for x in (tor.i, tor.j, tor.k_atom, tor.l))
                 phase = tor.phase % 360.0
                 if tor.improper:
+                    if abs(k) <= 1e-12:
+                        continue
                     n = tor.periodicity
                     cvff_phase = min(abs(phase), abs(phase - 180.0), abs(phase - 360.0)) < 1e-6
                     if cvff_phase and _is_integer(n) and round(n) in (0, 1, 2, 3, 4, 6):

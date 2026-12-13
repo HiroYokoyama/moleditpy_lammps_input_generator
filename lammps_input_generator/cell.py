@@ -314,7 +314,11 @@ def to_lammps_box(cell: CellInfo, positions: np.ndarray) -> LammpsBox:
             shift = np.floor(fract[:, dim] + 1e-12)
             images[:, dim] = shift.astype(int)
             fract[:, dim] -= shift
-            fract[np.abs(fract[:, dim] - 1.0) < 1e-12, dim] = 0.0
+            near_one = np.abs(fract[:, dim] - 1.0) < 1e-12
+            if np.any(near_one):
+                images[near_one, dim] += 1
+                fract[near_one, dim] = 0.0
+            fract[(fract[:, dim] < 0.0) & (fract[:, dim] > -1e-12), dim] = 0.0
         else:
             low = min(0.0, float(fract[:, dim].min()))
             high = max(1.0, float(fract[:, dim].max()))

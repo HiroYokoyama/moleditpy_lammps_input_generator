@@ -665,7 +665,21 @@ class LammpsInputDialog(QDialog):
         names = writer.file_names(self.read_settings())
         return [os.path.join(directory, names["input"]), os.path.join(directory, names["data"])]
 
+    def on_document_reset(self):
+        self._cache.clear()
+        self._saved_texts = None
+        self._last_dir = ""
+        self._update_title()
+        if self.isVisible():
+            self.update_preview()
+
+    def _flush_pending_preview(self):
+        if self._timer.isActive():
+            self._timer.stop()
+            self.update_preview()
+
     def save_files(self, directory=None) -> bool:
+        self._flush_pending_preview()
         if self._generated is None or self._generated.has_errors:
             QMessageBox.warning(self, PLUGIN_NAME, "Fix the errors listed under Checks first.")
             return False
@@ -739,12 +753,14 @@ class LammpsInputDialog(QDialog):
         if not self._confirm_discard():
             event.ignore()
             return
+        self._timer.stop()
         self._stop_process()
         event.accept()
 
     def reject(self):
         if not self._confirm_discard():
             return
+        self._timer.stop()
         self._stop_process()
         super().reject()
 
@@ -850,6 +866,7 @@ class LammpsInputDialog(QDialog):
             self.check_button.setToolTip("Install LAMMPS (lmp) or set its path on the Output tab.")
 
     def run_zero_step_check(self):
+        self._flush_pending_preview()
         if self._generated is None or self._generated.has_errors:
             QMessageBox.warning(self, PLUGIN_NAME, "Fix the errors listed under Checks first.")
             return
@@ -866,13 +883,29 @@ class LammpsInputDialog(QDialog):
         self._process.setWorkingDirectory(directory)
         self._process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self._process.finished.connect(self._check_finished)
+        self._process.errorOccurred.connect(self._check_error)
         self._show_checks(self._generated.issues, f"{note}Running {exe} in {directory} ...")
         self.preview_tabs.setCurrentWidget(self.checks_view)
         self._process.start(exe, lmp_runner.check_arguments(paths["input"]))
-        QTimer.singleShot(120000, self._stop_process)
+        if not hasattr(self, "_check_timer") or self._check_timer is None:
+            self._check_timer = QTimer(self)
+            self._check_timer.setSingleShot(True)
+            self._check_timer.timeout.connect(self._stop_process)
+        self._check_timer.start(120000)
         self._refresh_lmp_label()
 
+    def _check_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            if hasattr(self, "_check_timer") and self._check_timer is not None:
+                self._check_timer.stop()
+            self._process = None
+            issues = self._generated.issues if self._generated is not None else []
+            self._show_checks(issues, f"0-step check ({self._check_dir}):\nFAILED  Could not start LAMMPS.")
+            self._refresh_lmp_label()
+
     def _check_finished(self, exit_code, _status=None):
+        if hasattr(self, "_check_timer") and self._check_timer is not None:
+            self._check_timer.stop()
         process = self._process
         output = bytes(process.readAll()).decode("utf-8", "replace") if process is not None else ""
         self._process = None
@@ -884,7 +917,12 @@ class LammpsInputDialog(QDialog):
         self._refresh_lmp_label()
 
     def _stop_process(self):
+        if hasattr(self, "_check_timer") and self._check_timer is not None:
+            self._check_timer.stop()
         process = self._process
-        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-            process.kill()
-            process.waitForFinished(2000)
+        if process is not None:
+            if process.state() != QProcess.ProcessState.NotRunning:
+                process.kill()
+                process.waitForFinished(2000)
+            self._process = None
+            self._refresh_lmp_label()
