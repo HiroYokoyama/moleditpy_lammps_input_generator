@@ -88,6 +88,6 @@ def test_units_metal_does_not_silently_clamp_neighbor_skin():
     s["units"] = "metal"
     s["neighbor_skin"] = 3.5
     s["other_potential_file"] = "my potential.tersoff"
-    text = writer.write_input_script(topo, box, s)
+    text = writer.build_input_script(topo, box, s)
     assert "neighbor        3.5 bin" in text
     assert '"my potential.tersoff"' in text
