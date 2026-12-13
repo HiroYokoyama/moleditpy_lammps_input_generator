@@ -65,18 +65,22 @@ class TopologyCache:
         bonds = tuple(
             (b.GetBeginAtomIdx(), b.GetEndAtomIdx(), str(b.GetBondType())) for b in mol.GetBonds()
         )
-        atoms = tuple((a.GetAtomicNum(), a.GetFormalCharge()) for a in mol.GetAtoms())
+        atoms = tuple(
+            (a.GetAtomicNum(), a.GetFormalCharge(), round(a.GetMass(), 4))
+            for a in mol.GetAtoms()
+        )
         extra: tuple = ()
         if source == "uff":
             extra = (settings.get("charge_method"), bool(settings.get("constrain_h")))
         elif source == "mdff":
             path = settings.get("mdff_path", "")
             try:
-                mtime = os.path.getmtime(path)
+                st = os.stat(path)
+                file_sig = (st.st_mtime, st.st_size)
             except OSError:
-                mtime = None
-            extra = (path, mtime, settings.get("dihedral_style"), bool(settings.get("constrain_h")))
-        return (source, hash(atoms), hash(bonds), extra)
+                file_sig = None
+            extra = (path, file_sig, settings.get("dihedral_style"), bool(settings.get("constrain_h")))
+        return (source, atoms, bonds, extra)
 
     def get(self, mol, settings: dict, elements, masses) -> LammpsTopology:
         key = self.key_for(mol, settings)

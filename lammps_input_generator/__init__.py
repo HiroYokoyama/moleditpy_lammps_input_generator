@@ -12,7 +12,7 @@ import os
 logger = logging.getLogger(__name__)
 
 PLUGIN_NAME = "LAMMPS Input Generator"
-PLUGIN_VERSION = "0.2.1"
+PLUGIN_VERSION = "0.2.2"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Write a LAMMPS data file and input script (minimize, NVE, NVT, NPT) for the "
@@ -137,21 +137,14 @@ def initialize(context):
         return state
 
     def load_state(data):
+        global _dialog_opened
         if not isinstance(data, dict):
             return
-        saved = data.get("settings")
-        if isinstance(saved, dict):
-            current_settings.update(saved)
-            dlg = context.get_window(WINDOW_ID)
-            if dlg is not None:
-                try:
-                    dlg.apply_settings(current_settings)
-                except Exception as exc:  # noqa: BLE001  # pragma: no cover - host API guard
-                    logger.warning("%s: could not apply loaded state: %s", PLUGIN_NAME, exc)
         cell = data.get("cell")
         if isinstance(cell, dict) and isinstance(cell.get("cell"), str):
             remembered_cell.clear()
             remembered_cell.update(cell)
+            _dialog_opened = True
             # Load handlers run before the host restores the molecule: wait a turn.
             try:
                 from PySide6.QtCore import QTimer
@@ -159,15 +152,32 @@ def initialize(context):
                 QTimer.singleShot(0, lambda: _apply_remembered_cell(context))
             except Exception:  # noqa: BLE001  # pragma: no cover - no Qt event loop
                 _apply_remembered_cell(context)
+        else:
+            remembered_cell.clear()
+        saved = data.get("settings")
+        if isinstance(saved, dict):
+            merged = get_default_settings()
+            merged.update(saved)
+            current_settings.clear()
+            current_settings.update(merged)
+            _dialog_opened = True
+            dlg = context.get_window(WINDOW_ID)
+            if dlg is not None:
+                try:
+                    dlg.apply_settings(current_settings)
+                except Exception as exc:  # noqa: BLE001  # pragma: no cover - host API guard
+                    logger.warning("%s: could not apply loaded state: %s", PLUGIN_NAME, exc)
 
     def handle_reset():
         global _dialog_opened
+        remembered_cell.clear()
         dlg = context.get_window(WINDOW_ID)
         if dlg is not None and dlg.isVisible():
+            if hasattr(dlg, "on_document_reset"):
+                dlg.on_document_reset()
             return
         current_settings.clear()
         current_settings.update(get_default_settings())
-        remembered_cell.clear()
         _dialog_opened = False
 
     context.register_save_handler(save_state)

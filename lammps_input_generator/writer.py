@@ -400,8 +400,11 @@ def build_input_script(
         out.append(f"read_data       {names['data']}")
         out.append("")
         out.append("pair_style      reaxff NULL")
+        ffield = str(settings.get("reax_ffield", "ffield.reax")).strip()
+        if any(c.isspace() for c in ffield):
+            ffield = f'"{ffield}"'
         out.append(
-            f"pair_coeff      * * {settings.get('reax_ffield', 'ffield.reax')} "
+            f"pair_coeff      * * {ffield} "
             + " ".join(topo.type_elements())
         )
         if settings.get("reax_qeq", True):
@@ -410,15 +413,16 @@ def build_input_script(
         out.append(f"read_data       {names['data']}")
         out.append("")
         out.append(f"pair_style      {settings.get('other_pair_style', 'tersoff').strip()}")
+        pot_file = str(settings.get("other_potential_file", "")).strip()
+        if any(c.isspace() for c in pot_file):
+            pot_file = f'"{pot_file}"'
         out.append(
-            f"pair_coeff      * * {settings.get('other_potential_file', '').strip()} "
+            f"pair_coeff      * * {pot_file} "
             + " ".join(topo.type_elements())
         )
     out.append("")
 
     skin = float(settings.get("neighbor_skin", 2.0))
-    if units == "metal" and topo.kind == "other":
-        skin = min(skin, 2.0)
     out.append(f"neighbor        {_fmt(skin)} bin")
     check = "yes" if settings.get("neigh_check", True) else "no"
     out.append(
@@ -505,6 +509,8 @@ def validate(
     ntypes = len(topo.atom_types)
     if any(t < 0 or t >= ntypes for t in topo.atom_type):
         issues.append(("ERROR", "an atom refers to an undefined atom type"))
+    if any(t.mass <= 0.0 for t in topo.atom_types):
+        issues.append(("ERROR", "every atom type must have a positive mass (> 0) for LAMMPS"))
     used = set(topo.atom_type)
     if len(used) != ntypes:
         issues.append(("INFO", f"{ntypes - len(used)} atom type(s) are defined but unused"))
@@ -559,14 +565,15 @@ def validate(
             issues.append(("ERROR", "no pair style given for the user potential"))
         if not str(settings.get("other_potential_file", "")).strip():
             issues.append(("WARNING", "no potential file given; edit the pair_coeff line"))
+    if settings.get("ensemble") in ("nvt", "npt") and float(settings.get("temperature", 300.0)) <= 0.0:
+        issues.append(("ERROR", "NVT/NPT target temperature must be greater than 0 K"))
     if settings.get("ensemble") == "npt" and not all(box.pbc):
         issues.append(("ERROR", "NPT needs a fully periodic box"))
-    if (
-        settings.get("coupling") == "tri"
-        and settings.get("ensemble") == "npt"
-        and not box.triclinic
-    ):
-        issues.append(("INFO", "tri coupling needs a triclinic box; aniso is written instead"))
+    if settings.get("coupling") == "tri" and settings.get("ensemble") == "npt":
+        if not box.triclinic:
+            issues.append(("INFO", "tri coupling needs a triclinic box; aniso is written instead"))
+        elif settings.get("barostat") == "berendsen":
+            issues.append(("INFO", "Berendsen barostat does not support tri coupling; aniso is written instead"))
     cutoff = float(settings.get("pair_cutoff", 10.0))
     if topo.kind == "molecular" and all(box.pbc):
         width = min(box.widths())
@@ -594,9 +601,9 @@ def validate(
     for warning in topo.warnings:
         issues.append(("WARNING", warning))
     if box.triclinic:
-        lx, _ly, lz = box.lengths
+        lx, ly, _lz = box.lengths
         xy, xz, yz = box.tilts
-        if abs(xy) > lx / 2 + 1e-6 or abs(xz) + abs(yz) > lz / 2 + 1e-6:
+        if abs(xy) > lx / 2 + 1e-6 or abs(xz) > lx / 2 + 1e-6 or abs(yz) > ly / 2 + 1e-6:
             issues.append(("INFO", "the triclinic box is strongly skewed; LAMMPS will warn"))
     return issues
 

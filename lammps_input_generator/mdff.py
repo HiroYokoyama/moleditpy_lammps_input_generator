@@ -14,6 +14,7 @@ Optional fields accepted beyond the required core:
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -96,9 +97,12 @@ def _index(value, n_atoms: int, where: str) -> int:
 
 def _float(value, where: str) -> float:
     try:
-        return float(value)
+        out = float(value)
     except (TypeError, ValueError) as exc:
         raise MdffError(f"{where}: {value!r} is not a number") from exc
+    if not math.isfinite(out):
+        raise MdffError(f"{where}: {value!r} must be finite")
+    return out
 
 
 def _parse_molecule_type(raw: dict[str, Any], position: int) -> MdffMoleculeType:
@@ -188,11 +192,15 @@ def _parse_molecule_type(raw: dict[str, Any], position: int) -> MdffMoleculeType
         oxygen = _index(settle.get("i", 0), n_atoms, sw)
         if oxygen + 2 >= n_atoms:
             raise MdffError(f"{sw}: the two hydrogens must follow the oxygen")
+        doh = _float(_require(settle, "doh", sw), sw)
+        dhh = _float(_require(settle, "dhh", sw), sw)
+        if doh <= 0.0 or dhh <= 0.0 or dhh > 2.0 * doh:
+            raise MdffError(f"{sw}: invalid settles distances (doh={doh}, dhh={dhh})")
         settles.append(
             {
                 "i": oxygen,
-                "doh": _float(_require(settle, "doh", sw), sw),
-                "dhh": _float(_require(settle, "dhh", sw), sw),
+                "doh": doh,
+                "dhh": dhh,
             }
         )
     try:
