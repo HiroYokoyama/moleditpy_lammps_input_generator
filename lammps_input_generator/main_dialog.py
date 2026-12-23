@@ -400,6 +400,11 @@ class LammpsInputDialog(QDialog):
         dform.addRow("Tdamp:", self.fields["tdamp"][0])
         self._register("pdamp", _dspin(0.001, 1e7, 3, 100.0, " fs"), "dspin")
         dform.addRow("Pdamp:", self.fields["pdamp"][0])
+        self._register("bulk_modulus", _dspin(0.001, 1e9, 1, 1000.0), "dspin")
+        self.fields["bulk_modulus"][0].setToolTip(
+            "Of the simulated material; about 22000 for water, 10000 for organic liquids."
+        )
+        dform.addRow("Bulk modulus (Berendsen barostat):", self.fields["bulk_modulus"][0])
         self._register("timestep", _dspin(0.001, 100.0, 3, 0.25, " fs"), "dspin")
         dform.addRow("Timestep:", self.fields["timestep"][0])
         self._register("steps", _ispin(0, 2**31 - 1, 1000), "spin")
@@ -433,6 +438,10 @@ class LammpsInputDialog(QDialog):
         iform = QFormLayout(inter)
         self._register("pair_cutoff", _dspin(1.0, 100.0, 2, 0.5, " A"), "dspin")
         iform.addRow("Pair cutoff:", self.fields["pair_cutoff"][0])
+        self._register(
+            "tail_correction", QCheckBox("Long-range dispersion correction (tail yes)"), "check"
+        )
+        iform.addRow(self.fields["tail_correction"][0])
         self._register("kspace", _combo(KSPACE_CHOICES), "combo")
         iform.addRow("Long-range Coulomb:", self.fields["kspace"][0])
         self._register("kspace_accuracy", _dspin(1e-8, 1e-2, 8, 1e-5), "dspin")
@@ -530,6 +539,8 @@ class LammpsInputDialog(QDialog):
         is_npt = ensemble == "npt"
         for key in ("barostat", "coupling", "pressure", "pdamp"):
             self.fields[key][0].setEnabled(is_npt)
+        berendsen = self.fields["barostat"][0].currentData() == "berendsen"
+        self.fields["bulk_modulus"][0].setEnabled(is_npt and berendsen)
         self.fields["thermostat"][0].setEnabled(ensemble in ("nvt", "npt"))
         self.fields["tdamp"][0].setEnabled(ensemble in ("nvt", "npt"))
         mode = self.fields["box_mode"][0].currentData()

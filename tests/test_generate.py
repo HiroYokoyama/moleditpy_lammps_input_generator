@@ -12,6 +12,7 @@ from rdkit import Chem
 
 from lammps_input_generator import generate as gen
 from lammps_input_generator import lmp_runner, writer
+from lammps_input_generator.topology import opposite_neighbours
 
 
 def test_no_molecule_and_no_conformer():
@@ -51,6 +52,21 @@ def test_cache_reuses_topology_until_inputs_change():
     assert first is second
     third = gen.generate(mol, dict(settings, charge_method="zero"), cache=cache).topology
     assert third is not first
+
+
+def test_cache_follows_the_shape_of_a_hypervalent_centre():
+    settings = writer.default_settings()
+    mol = embedded("F[P-](F)(F)(F)(F)F")
+    cache = gen.TopologyCache()
+    before = gen.generate(mol, settings, cache=cache).topology
+    axes = opposite_neighbours(mol)
+    other = next(k for k in (2, 3) if (0, 1, k) not in axes)
+    conf = mol.GetConformer()
+    first, second = conf.GetAtomPosition(0), conf.GetAtomPosition(other)
+    conf.SetAtomPosition(0, second)
+    conf.SetAtomPosition(other, first)
+    after = gen.generate(mol, settings, cache=cache).topology
+    assert after is not before and after.angles != before.angles
 
 
 def test_write_files_uses_lf(tmp_path):

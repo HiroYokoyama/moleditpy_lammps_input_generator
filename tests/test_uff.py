@@ -1,5 +1,7 @@
 """RDKit UFF fallback: parameters and conventions match RDKit's own UFF."""
 
+import math
+
 import pytest
 from helpers import embedded
 
@@ -8,7 +10,7 @@ pytest.importorskip("numpy")
 
 from rdkit.Chem import rdForceFieldHelpers as ffh
 
-from lammps_input_generator.topology import build_from_uff
+from lammps_input_generator.topology import _uff_angle_shape, build_from_uff
 
 
 def _dihedrals_about(topo, j, k):
@@ -26,6 +28,40 @@ def test_bond_and_angle_constants_are_half_of_uff():
         assert topo.angle_types[tid] == (pytest.approx(ka / 2), pytest.approx(theta0))
     n_angles = sum(a.GetDegree() * (a.GetDegree() - 1) // 2 for a in mol.GetAtoms())
     assert len(topo.angles) == n_angles
+
+
+@pytest.mark.parametrize(
+    "smiles, expected",
+    [
+        ("F[P-](F)(F)(F)(F)F", {90.0: 12, 180.0: 3}),
+        ("FP(F)(F)(F)F", {90.0: 6, 120.0: 3, 180.0: 1}),
+    ],
+)
+def test_hypervalent_angles_follow_the_geometry(smiles, expected):
+    mol = embedded(smiles)
+    topo = build_from_uff(mol)
+    conf = mol.GetConformer()
+    measured = {}
+    for tid, i, j, k in topo.angles:
+        a, b, c = (conf.GetAtomPosition(x) for x in (i, j, k))
+        measured.setdefault(topo.angle_types[tid][1], []).append((a - b).AngleTo(c - b))
+    assert {theta0: len(angles) for theta0, angles in measured.items()} == expected
+    assert min(measured[180.0]) > max(measured[90.0]) - math.radians(45.0)
+
+
+def test_sp2_angles_in_small_rings():
+    mol = embedded("C1=CC1")
+    topo = build_from_uff(mol)
+    ring = {i for i in range(3)}
+    for tid, i, j, k in topo.angles:
+        if j == 2:
+            continue  # the sp3 carbon
+        assert topo.angle_types[tid][1] == (60.0 if {i, j, k} == ring else 150.0)
+        assert topo.angle_types[tid][0] > 0.0
+    # the constant scales as in UFF: unchanged for an unchanged angle
+    assert _uff_angle_shape(1.4, 1.1, 120.0) == pytest.approx(
+        (3 * 1.4 * 1.1 * 0.75 + 0.5 * (1.4**2 + 1.1**2 + 1.54)) / (1.4**2 + 1.1**2 + 1.54) ** 2.5
+    )
 
 
 def test_vdw_sigma_from_uff_minimum():

@@ -80,6 +80,7 @@ def context():
     plugin.initialize(ctx)
     yield ctx
     plugin._context = None
+    plugin._cell_restore_pending = False
     plugin._dialog_opened = False
     plugin.current_settings.clear()
     plugin.current_settings.update(original)
@@ -88,7 +89,7 @@ def context():
 
 def test_required_metadata():
     assert plugin.PLUGIN_NAME == "LAMMPS Input Generator"
-    assert plugin.PLUGIN_VERSION == "0.2.3"
+    assert plugin.PLUGIN_VERSION == "0.2.4"
     assert plugin.PLUGIN_AUTHOR == "HiroYokoyama"
     assert plugin.PLUGIN_LICENSE == "LGPL-3.0-or-later"
     assert plugin.PLUGIN_SUPPORTED_MOLEDITPY_VERSION == ">=5.0.0, <6.0.0"
@@ -178,6 +179,31 @@ def test_remembered_cell_not_applied_to_other_structures(context):
     context.current_molecule = existing
     plugin._apply_remembered_cell(context)
     assert existing.GetProp("moleditpy_cell") == "kept"
+
+
+def test_removed_cell_does_not_come_back(context):
+    """From MoleditPy 5.4 a missing cell was removed; older hosts lose it on their own."""
+    cell = json.dumps({"lattice": [[10, 0, 0], [0, 10, 0], [0, 0, 10]]})
+    plugin._dialog_opened = True
+    context.current_molecule = FakeMol(3, {"moleditpy_cell": cell})
+    assert context.save_handlers[0]()["cell"] == {"cell": cell, "n_atoms": 3}
+    context.current_molecule = FakeMol(3)
+    context.moleditpy_version = "5.3.2"
+    assert context.save_handlers[0]()["cell"]["cell"] == cell
+    context.moleditpy_version = "5.4.0"
+    assert "cell" not in context.save_handlers[0]()
+    assert plugin.remembered_cell == {}
+
+
+def test_loaded_cell_waits_for_the_molecule(context, qapp):
+    cell = json.dumps({"lattice": [[10, 0, 0], [0, 10, 0], [0, 0, 10]]})
+    context.moleditpy_version = "5.4.0"
+    context.current_molecule = FakeMol(5)  # the molecule of the previous project
+    context.load_handlers[0]({"cell": {"cell": cell, "n_atoms": 3}})
+    plugin._sync_remembered_cell(context.current_molecule)
+    context.current_molecule = FakeMol(3)
+    qapp.processEvents()
+    assert context.current_molecule.GetProp("moleditpy_cell") == cell
 
 
 def test_reset_restores_defaults(context):

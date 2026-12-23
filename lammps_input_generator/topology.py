@@ -21,8 +21,9 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from itertools import combinations
 
-from .mdff import Mdff, MdffError, resolve_system
+from .mdff import Mdff, MdffError, resolve_system, settle_atoms
 
 KJ_TO_KCAL = 1.0 / 4.184
 NM_TO_A = 10.0
@@ -253,9 +254,55 @@ def _finish_bonds_angles(topo: LammpsTopology, bond_reg: _Registry, angle_reg: _
     topo.shake_angle_types = [i for i, flag in enumerate(angle_reg.flags) if flag]
 
 
+def _crowded_h_bonds(pairs, elements: Sequence[str]) -> tuple[set, int]:
+    """X-H pairs of centres with more than the 3 constrained bonds fix shake allows."""
+    partners: dict[int, set] = {}
+    for i, j in pairs:
+        partners.setdefault(i, set()).add(j)
+        partners.setdefault(j, set()).add(i)
+    crowded = {atom for atom, others in partners.items() if len(others) > 3}
+    dropped = {
+        (i, j)
+        for i, j in pairs
+        if (i in crowded and elements[j] == "H") or (j in crowded and elements[i] == "H")
+    }
+    return dropped, len(crowded)
+
+
+def _flexible_centre_warning(count: int) -> str:
+    return (
+        f"{count} centre(s) with four or more X-H bonds (CH4, NH4+) keep flexible bonds, because "
+        "fix shake allows at most 3 constrained bonds per atom; use a timestep of about 0.5-1 fs."
+    )
+
+
 # ---------------------------------------------------------------------------
 # moleditpy-mdff
 # ---------------------------------------------------------------------------
+
+
+def _check_bonds(mdff: Mdff, owner, host_bonds) -> None:
+    """Refuse a file whose bonds are not those of the structure (isomer, other atom order)."""
+    host: dict[int, set] = {}
+    for i, j in host_bonds:
+        base = owner[i][3]
+        if base == owner[j][3]:
+            host.setdefault(base, set()).add(frozenset((i - base, j - base)))
+    pairs = {}
+    for name, mtype in mdff.molecule_types.items():
+        fixed = {frozenset((c["i"], c["j"])) for c in mtype.constraints}
+        pairs[name] = ({frozenset((b["i"], b["j"])) for b in mtype.bonds}, fixed)
+    for base, have in host.items():
+        name = owner[base][0]
+        want, fixed = pairs[name]
+        wrong = sorted(sorted(pair) for pair in (want - have) | (have - want - fixed))
+        if want and wrong:
+            first = " and ".join(str(base + k + 1) for k in wrong[0])
+            raise MdffError(
+                f"the bonds of '{name}' in the force field file are not those of the structure "
+                f"(first difference: atoms {first}); the file belongs to an isomer or to another "
+                "atom order"
+            )
 
 
 def build_from_mdff(
@@ -263,6 +310,7 @@ def build_from_mdff(
     host_elements: Sequence[str],
     dihedral_style: str = "auto",
     constrain_h: bool = False,
+    host_bonds: Sequence[tuple[int, int]] = (),
 ) -> LammpsTopology:
     n_host = len(host_elements)
     entries = resolve_system(mdff, n_host)
@@ -303,6 +351,7 @@ def build_from_mdff(
             f"(atom {index + 1} is {host}, the file expects {expected}); the atom order "
             "of the structure and of the file differ"
         )
+    _check_bonds(mdff, owner, host_bonds)
 
     # atom types by mdff type name; the same name with other parameters is split
     type_index: dict[tuple, int] = {}
@@ -347,6 +396,7 @@ def build_from_mdff(
     torsion_terms: dict[tuple[int, int, int, int], list[tuple[float, float, float]]] = {}
     torsion_labels: dict[tuple[int, int, int, int], str] = {}
     odd_impropers = 0
+    flexible_centres = 0
 
     mol_id = 0
     for entry in entries:
@@ -365,21 +415,29 @@ def build_from_mdff(
         rigid_angles: dict[tuple[int, int, int], float] = {}
         bonded_pairs = {tuple(sorted((b["i"], b["j"]))) for b in mtype.bonds}
         for settle in mtype.settles:
-            o, h1, h2 = settle["i"], settle["i"] + 1, settle["i"] + 2
+            o, h1, h2 = settle_atoms(settle, size)
             doh, dhh = settle["doh"] * NM_TO_A, settle["dhh"] * NM_TO_A
             for h in (h1, h2):
                 constrained[tuple(sorted((o, h)))] = doh
             theta = math.degrees(2.0 * math.asin(min(1.0, dhh / (2.0 * doh))))
             rigid_angles[(h1, o, h2)] = theta
-        for pair, r0 in constrained.items():
-            if pair not in bonded_pairs:
-                extra_bonds.append((pair[0], pair[1], r0))
         h_bond = set()
         if constrain_h:
             for bond in mtype.bonds:
                 pair = tuple(sorted((bond["i"], bond["j"])))
                 if "H" in (mtype.atoms[pair[0]].element, mtype.atoms[pair[1]].element):
                     h_bond.add(pair)
+        dropped, crowded = _crowded_h_bonds(
+            set(constrained) | h_bond, [atom.element for atom in mtype.atoms]
+        )
+        dropped &= bonded_pairs
+        if dropped:
+            flexible_centres += crowded * entry.count
+            h_bond -= dropped
+            constrained = {p: r0 for p, r0 in constrained.items() if p not in dropped}
+        for pair, r0 in constrained.items():
+            if pair not in bonded_pairs:
+                extra_bonds.append((pair[0], pair[1], r0))
 
         for copy in range(entry.count):
             mol_id += 1
@@ -447,6 +505,8 @@ def build_from_mdff(
                 torsion_terms.setdefault(quartet, []).append((k, tor.periodicity, tor.phase))
                 torsion_labels.setdefault(quartet, label)
 
+    if flexible_centres:
+        warnings.append(_flexible_centre_warning(flexible_centres))
     if odd_impropers:
         warnings.append(
             f"{odd_impropers} improper torsion(s) have a phase other than 0/180 degrees "
@@ -465,7 +525,8 @@ def build_from_mdff(
         pairs = [(b["i"], b["j"]) for b in mtype.bonds]
         pairs += [(c["i"], c["j"]) for c in mtype.constraints]
         for settle in mtype.settles:
-            pairs += [(settle["i"], settle["i"] + 1), (settle["i"], settle["i"] + 2)]
+            o, h1, h2 = settle_atoms(settle, len(mtype.atoms))
+            pairs += [(o, h1), (o, h2)]
         path = longest_bond_path(len(mtype.atoms), pairs)
         usage.append((mtype.name, mtype.exclusions_nrexcl, path, entry.count * len(mtype.atoms)))
     topo.special_lj, topo.special_coul = special_bonds_for(
@@ -504,6 +565,93 @@ def uff_label(atom) -> str:
         Chem.HybridizationType.SP3D2: "6",
     }.get(hyb, "")
     return base + code
+
+
+def _bond_angle(conf, i: int, j: int, k: int) -> float:
+    a, b, c = (conf.GetAtomPosition(x) for x in (i, j, k))
+    v1, v2 = a - b, c - b
+    length = v1.Length() * v2.Length()
+    if length < 1e-12:
+        return 0.0
+    return math.degrees(math.acos(max(-1.0, min(1.0, v1.DotProduct(v2) / length))))
+
+
+def opposite_neighbours(mol) -> set[tuple[int, int, int]]:
+    """(i, centre, k) for neighbours on opposite sides of a centre with 4 or more bonds."""
+    found: set[tuple[int, int, int]] = set()
+    if mol.GetNumConformers() == 0:
+        return found
+    conf = mol.GetConformer()
+    for atom in mol.GetAtoms():
+        if atom.GetDegree() < 4 or atom.GetAtomicNum() in (6, 7):
+            continue
+        j = atom.GetIdx()
+        nbrs = sorted(a.GetIdx() for a in atom.GetNeighbors())
+        angles = {
+            (i, j, k): _bond_angle(conf, i, j, k)
+            for n, i in enumerate(nbrs)
+            for k in nbrs[n + 1 :]
+        }
+        if len(nbrs) == 5:  # the axis of a trigonal bipyramid, chosen as RDKit does
+            found.add(max(angles, key=angles.get))
+        elif len(nbrs) == 6:  # three axes, also when the octahedron is distorted
+            axes = [
+                keys
+                for keys in combinations(angles, 3)
+                if len({x for i, _, k in keys for x in (i, k)}) == 6
+            ]
+            found.update(max(axes, key=lambda keys: sum(angles[key] for key in keys)))
+        else:
+            found.update(key for key, angle in angles.items() if angle > 135.0)
+    return found
+
+
+def _uff_ring_theta(rings, i: int, j: int, k: int) -> float | None:
+    """RDKit's angle for an sp2 centre j in a 3- or 4-membered ring, else None."""
+    for size, outside, inside in ((3, 150.0, 60.0), (4, 135.0, 90.0)):
+        if rings.IsAtomInRingOfSize(j, size):
+            members = (rings.IsAtomInRingOfSize(i, size), rings.IsAtomInRingOfSize(k, size))
+            if all(members):
+                return inside
+            return outside if any(members) else None
+    return None
+
+
+def _uff_angle_shape(r12: float, r23: float, theta: float) -> float:
+    """The part of UFF's angle force constant that depends on theta0."""
+    cos = math.cos(math.radians(theta))
+    r13_sq = r12 * r12 + r23 * r23 - 2.0 * r12 * r23 * cos
+    return (3.0 * r12 * r23 * (1.0 - cos * cos) - r13_sq * cos) / r13_sq**2.5
+
+
+def _uff_angle(mol, ffh, opposite, i: int, j: int, k: int):
+    """(force constant, theta0) of one UFF angle; theta0 is the minimum it belongs to."""
+    from rdkit import Chem
+
+    params = ffh.GetUFFAngleBendParams(mol, i, j, k)
+    if params is None:
+        return None
+    ka, theta0 = params
+    centre = mol.GetAtomWithIdx(j)
+    hybridization = centre.GetHybridization()
+    trans = (min(i, k), j, max(i, k)) in opposite
+    if hybridization == Chem.HybridizationType.SP3D and centre.GetDegree() == 5:
+        if trans:
+            return ka, 180.0
+        axial = {x for a, c, b in opposite if c == j for x in (a, b)}
+        return ka, 90.0 if i in axial or k in axial else 120.0
+    if hybridization == Chem.HybridizationType.SP3D2 or (
+        centre.GetDegree() >= 4 and abs(theta0 - 90.0) < 0.01
+    ):
+        return ka, 180.0 if trans else 90.0
+    if hybridization == Chem.HybridizationType.SP2:
+        ring_theta = _uff_ring_theta(mol.GetRingInfo(), i, j, k)
+        b1 = ffh.GetUFFBondStretchParams(mol, i, j)
+        b2 = ffh.GetUFFBondStretchParams(mol, j, k)
+        if ring_theta is not None and b1 is not None and b2 is not None:
+            shape = _uff_angle_shape(b1[1], b2[1], ring_theta)
+            return ka * shape / _uff_angle_shape(b1[1], b2[1], theta0), ring_theta
+    return ka, theta0
 
 
 def _uff_torsion_form(mol, i, j, k, l):
@@ -637,6 +785,16 @@ def build_from_uff(
     )
     bond_reg, angle_reg, improper_reg = _Registry(), _Registry(), _Registry()
     bond_pairs = []
+    dropped: set = set()
+    if constrain_h:
+        h_bonds = {
+            (b.GetBeginAtomIdx(), b.GetEndAtomIdx())
+            for b in work.GetBonds()
+            if "H" in (elements[b.GetBeginAtomIdx()], elements[b.GetEndAtomIdx()])
+        }
+        dropped, crowded = _crowded_h_bonds(h_bonds, elements)
+        if dropped:
+            warnings.append(_flexible_centre_warning(crowded))
     for bond in work.GetBonds():
         i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
         params = ffh.GetUFFBondStretchParams(work, i, j)
@@ -644,24 +802,31 @@ def build_from_uff(
             warnings.append(f"No UFF bond parameters for {labels[i]}{i + 1}-{labels[j]}{j + 1}.")
             continue
         kb, r0 = params
-        flag = constrain_h and "H" in (elements[i], elements[j])
+        flag = constrain_h and "H" in (elements[i], elements[j]) and (i, j) not in dropped
         tid = bond_reg.get((kb / 2.0, r0), f"{labels[i]}-{labels[j]}", flag)
         topo.bonds.append((tid, i, j))
         bond_pairs.append((i, j))
     topo.mol_ids = _molecule_fragments(n, bond_pairs)
 
+    opposite = opposite_neighbours(work)
+    no_angle = set()
     for atom in work.GetAtoms():
         j = atom.GetIdx()
         nbrs = [a.GetIdx() for a in atom.GetNeighbors()]
         for a in range(len(nbrs)):
             for b in range(a + 1, len(nbrs)):
                 i, k = nbrs[a], nbrs[b]
-                params = ffh.GetUFFAngleBendParams(work, i, j, k)
+                params = _uff_angle(work, ffh, opposite, i, j, k)
                 if params is None:
+                    no_angle.add(j)
                     continue
                 ka, theta0 = params
                 tid = angle_reg.get((ka / 2.0, theta0), f"{labels[i]}-{labels[j]}-{labels[k]}")
                 topo.angles.append((tid, i, j, k))
+
+    if no_angle:
+        shown = ", ".join(f"{labels[j]}{j + 1}" for j in sorted(no_angle)[:10])
+        warnings.append(f"No UFF angle parameters around {shown}; these angles are left free.")
 
     # torsions over bonds matching RDKit's default torsion SMARTS
     query = Chem.MolFromSmarts("[!$(*#*)&!D1]~[!$(*#*)&!D1]")
