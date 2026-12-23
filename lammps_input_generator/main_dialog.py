@@ -6,7 +6,7 @@ import json
 import logging
 import os
 
-from PySide6.QtCore import QProcess, Qt, QTimer
+from PySide6.QtCore import QEvent, QProcess, Qt, QTimer
 from PySide6.QtGui import QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -152,6 +152,7 @@ class LammpsInputDialog(QDialog):
         self._updating = False
         self.ui_ready = False
         self._generated = None
+        self._shown_stamp = None
         self._cache = gen.TopologyCache()
         self._last_dir = ""
         self._saved_texts = None  # (input, data) last written
@@ -579,6 +580,7 @@ class LammpsInputDialog(QDialog):
         self._refresh_lmp_label()
 
         mol = self._molecule()
+        self._shown_stamp = gen.molecule_stamp(mol)
         self._generated = None
         if mol is None or mol.GetNumAtoms() == 0:
             self._show_error("No molecule is loaded. Build or open a 3D structure first.")
@@ -673,13 +675,13 @@ class LammpsInputDialog(QDialog):
         if self.isVisible():
             self.update_preview()
 
-    def _flush_pending_preview(self):
-        if self._timer.isActive():
-            self._timer.stop()
-            self.update_preview()
+    def _regenerate(self):
+        """Read settings and molecule again: atoms can move without the dialog being told."""
+        self._timer.stop()
+        self.update_preview()
 
     def save_files(self, directory=None) -> bool:
-        self._flush_pending_preview()
+        self._regenerate()
         if self._generated is None or self._generated.has_errors:
             QMessageBox.warning(self, PLUGIN_NAME, "Fix the errors listed under Checks first.")
             return False
@@ -748,6 +750,16 @@ class LammpsInputDialog(QDialog):
         if reply == QMessageBox.StandardButton.Save:
             return self.save_files(self._last_dir or None)
         return reply == QMessageBox.StandardButton.Discard
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self.follow_molecule()
+
+    def follow_molecule(self):
+        """Show the current molecule again when it was edited since the last preview."""
+        if self.isVisible() and gen.molecule_stamp(self._molecule()) != self._shown_stamp:
+            self.update_preview()
 
     def closeEvent(self, event):
         if not self._confirm_discard():
@@ -866,7 +878,7 @@ class LammpsInputDialog(QDialog):
             self.check_button.setToolTip("Install LAMMPS (lmp) or set its path on the Output tab.")
 
     def run_zero_step_check(self):
-        self._flush_pending_preview()
+        self._regenerate()
         if self._generated is None or self._generated.has_errors:
             QMessageBox.warning(self, PLUGIN_NAME, "Fix the errors listed under Checks first.")
             return

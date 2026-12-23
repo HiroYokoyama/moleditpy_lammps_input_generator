@@ -2,6 +2,7 @@
 
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 from helpers import EXAMPLE_MDFF, embedded, example_molecule
@@ -9,6 +10,8 @@ from helpers import EXAMPLE_MDFF, embedded, example_molecule
 pytest.importorskip("PySide6.QtWidgets")
 pytest.importorskip("rdkit")
 pytest.importorskip("numpy")
+
+from PySide6.QtCore import QEvent
 
 from lammps_input_generator import (
     main_dialog,
@@ -216,3 +219,71 @@ def _assert_tabs_scroll_and_ignore_the_wheel(dlg):
 
 def test_settings_tabs_scroll_and_ignore_the_wheel(make_dialog):
     _assert_tabs_scroll_and_ignore_the_wheel(make_dialog(embedded("CCO")))
+
+
+def _asymmetric_structure():
+    """What the CIF Viewer holds of a CIF it could not expand."""
+    atom = SimpleNamespace(label="Na1", element="Na", fract=(0.0, 0.0, 0.0), occupancy=1.0)
+    return SimpleNamespace(
+        name="nacl", lattice=[[28.0, 0, 0], [0, 28.0, 0], [0, 0, 28.0]], atoms=(atom,),
+        cell_lengths=(28.0, 28.0, 28.0), cell_angles=(90.0, 90.0, 90.0),
+        space_group="F m -3 m", is_asymmetric_unit_only=True,
+    )
+
+
+def _shift_first_atom(mol, dx):
+    conformer = mol.GetConformer()
+    x, y, z = conformer.GetAtomPosition(0)
+    conformer.SetAtomPosition(0, (x + dx, y, z))
+
+
+def _boxed_molecule():
+    mol = embedded("CCO")
+    mol.SetProp("moleditpy_cell", json.dumps(
+        {"lattice": [[30, 0, 0], [0, 30, 0], [0, 0, 30]], "origin": [-15, -15, -15]}))
+    return mol
+
+
+def _first_x(data):
+    lines = data.split("\n")
+    start = next(i for i, line in enumerate(lines) if line.startswith("Atoms"))
+    row = next(line for line in lines[start + 2:] if line.split()[:1] == ["1"])
+    return float(row.split()[4])
+
+
+def test_saved_files_hold_the_molecule_as_it_is_now(make_dialog, tmp_path):
+    mol = _boxed_molecule()
+    dlg = make_dialog(mol)
+    before = _first_x(dlg._generated.data_text)
+    _shift_first_atom(mol, 0.5)
+    assert dlg.save_files(str(tmp_path))
+    assert _first_x((tmp_path / "system.data").read_text(encoding="utf-8")) == pytest.approx(
+        before + 0.5, abs=1e-3
+    )
+
+
+def test_returning_to_the_dialog_reads_the_edited_molecule(make_dialog, qapp, monkeypatch):
+    mol = _boxed_molecule()
+    dlg = make_dialog(mol)
+    before = _first_x(dlg._generated.data_text)
+    dlg.show()
+    monkeypatch.setattr(dlg, "isActiveWindow", lambda: True)
+    shown = dlg._generated
+    qapp.sendEvent(dlg, QEvent(QEvent.Type.ActivationChange))
+    assert dlg._generated is shown
+    _shift_first_atom(mol, 0.5)
+    qapp.sendEvent(dlg, QEvent(QEvent.Type.ActivationChange))
+    assert _first_x(dlg._generated.data_text) == pytest.approx(before + 0.5, abs=1e-3)
+
+
+def test_box_of_an_unexpanded_crystal_is_warned_about(make_dialog):
+    structure = _asymmetric_structure()
+    dlg = make_dialog(embedded("CCO"))
+    dlg.main_window = SimpleNamespace(
+        moleditpy_cif_viewer=SimpleNamespace(api_version=1, structure=lambda: structure)
+    )
+    dlg.update_preview()
+    assert "only the asymmetric unit" in dlg.checks_view.toPlainText()
+    structure.is_asymmetric_unit_only = False
+    dlg.update_preview()
+    assert "only the asymmetric unit" not in dlg.checks_view.toPlainText()
