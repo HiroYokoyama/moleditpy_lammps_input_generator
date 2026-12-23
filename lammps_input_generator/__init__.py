@@ -8,11 +8,12 @@ potential the user supplies.
 
 import logging
 import os
+import re
 
 logger = logging.getLogger(__name__)
 
 PLUGIN_NAME = "LAMMPS Input Generator"
-PLUGIN_VERSION = "0.2.3"
+PLUGIN_VERSION = "0.2.4"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Write a LAMMPS data file and input script (minimize, NVE, NVT, NPT) for the "
@@ -33,9 +34,10 @@ WINDOW_ID = "lammps_input_generator_dialog"
 _context = None
 _dialog_opened = False
 # Last cell seen per structure: {"cell": <moleditpy_cell JSON>, "n_atoms": int}.
-# RDKit drops molecule properties in the host's undo snapshots and project
-# files, so the plugin keeps its own copy (see README, "Cell").
+# Before MoleditPy 5.4.0 undo snapshots and project files drop molecule
+# properties, so the plugin keeps its own copy (see README, "Cell").
 remembered_cell = {}
+_cell_restore_pending = False
 
 
 def get_default_settings():
@@ -53,6 +55,35 @@ def _defaults_without_import():
 
 
 current_settings = _defaults_without_import()
+
+
+def host_keeps_cell():
+    """True when undo and project files keep the cell, so a missing cell was removed."""
+    version = str(getattr(_context, "moleditpy_version", "") or "")
+    return tuple(int(part) for part in re.findall(r"\d+", version)[:2]) >= (5, 4)
+
+
+def _sync_remembered_cell(mol):
+    """Record the molecule's moleditpy_cell; forget the old one when it was removed."""
+    if mol is None:
+        return
+    try:
+        if mol.HasProp("moleditpy_cell"):
+            remembered_cell.clear()
+            remembered_cell.update(
+                {"cell": mol.GetProp("moleditpy_cell"), "n_atoms": mol.GetNumAtoms()}
+            )
+        elif not _cell_restore_pending and host_keeps_cell():
+            remembered_cell.clear()
+    except Exception as exc:  # noqa: BLE001  # pragma: no cover - host API guard
+        logger.debug("%s: could not read the cell: %s", PLUGIN_NAME, exc)
+
+
+def _restore_loaded_cell(context):
+    """Finish a project load: the host has restored the molecule by now."""
+    global _cell_restore_pending
+    _cell_restore_pending = False
+    _apply_remembered_cell(context)
 
 
 def _apply_remembered_cell(context):
@@ -92,7 +123,9 @@ def _open_dialog(mw):
     def _get_molecule():
         try:
             if _context is not None:
-                return _context.current_molecule
+                mol = _context.current_molecule
+                _sync_remembered_cell(mol)
+                return mol
         except Exception as exc:  # noqa: BLE001  # pragma: no cover - host API guard
             logger.warning("%s: could not read the molecule: %s", PLUGIN_NAME, exc)
         return getattr(mw, "current_mol", None)
@@ -131,13 +164,14 @@ def initialize(context):
     def save_state():
         if not _dialog_opened:
             return {}
+        _sync_remembered_cell(getattr(context, "current_molecule", None))
         state = {"settings": dict(current_settings)}
         if remembered_cell:
             state["cell"] = dict(remembered_cell)
         return state
 
     def load_state(data):
-        global _dialog_opened
+        global _cell_restore_pending, _dialog_opened
         if not isinstance(data, dict):
             return
         cell = data.get("cell")
@@ -149,9 +183,10 @@ def initialize(context):
             try:
                 from PySide6.QtCore import QTimer
 
-                QTimer.singleShot(0, lambda: _apply_remembered_cell(context))
+                _cell_restore_pending = True
+                QTimer.singleShot(0, lambda: _restore_loaded_cell(context))
             except Exception:  # noqa: BLE001  # pragma: no cover - no Qt event loop
-                _apply_remembered_cell(context)
+                _restore_loaded_cell(context)
         else:
             remembered_cell.clear()
         saved = data.get("settings")

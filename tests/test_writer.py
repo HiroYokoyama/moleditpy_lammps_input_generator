@@ -188,6 +188,69 @@ def test_reaxff_script():
     assert text.index("read_data") < text.index("pair_style")
 
 
+def test_reaxff_without_charge_equilibration():
+    result = gen.generate(embedded("CO"), _settings(ff_source="reaxff", reax_qeq=False))
+    assert "pair_style      reaxff NULL checkqeq no" in result.input_text
+    assert "qeq/reaxff" not in result.input_text
+    assert any("all 0" in m for level, m in result.issues if level == "WARNING")
+
+
+def test_zero_charges_of_a_user_potential_are_reported():
+    settings = _settings(ff_source="other", other_atom_style="charge")
+    issues = gen.generate(embedded("CO"), settings).issues
+    assert any("every charge" in m for level, m in issues if level == "WARNING")
+    issues = gen.generate(embedded("CO"), _settings(ff_source="other")).issues
+    assert not any("every charge" in m for _, m in issues)
+
+
+def test_langevin_comes_before_shake():
+    for ensemble in ("nvt", "npt"):
+        settings = _settings(ensemble=ensemble, thermostat="langevin", constrain_h=True)
+        result = gen.generate(embedded("CO"), settings)
+        check = writer.build_input_script(result.topology, result.box, settings, check_only=True)
+        for text in (result.input_text, check):
+            fixes = [line.split()[1] for line in _lines(text, "fix ")]
+            assert fixes == ["thermostat", "constrain", "integrate"]
+
+
+def test_nve_with_constraints_sets_the_temperature_twice():
+    text = gen.generate(embedded("CO"), _settings(ensemble="nve", constrain_h=True)).input_text
+    order = [
+        text.index(key)
+        for key in ("integrate all nve", "\ntimestep", "run             0", "all scale 300", "dump ", "run             100000")
+    ]
+    assert order == sorted(order)
+    text = gen.generate(embedded("CO"), _settings(ensemble="nve")).input_text
+    assert "scale" not in text
+
+
+def test_berendsen_barostat_modulus_and_triclinic_box():
+    npt = {"ensemble": "npt", "barostat": "berendsen"}
+    result = gen.generate(embedded("CO"), _settings(**npt, bulk_modulus=9000.0))
+    assert "press/berendsen iso 1 1 1000 modulus 9000" in result.input_text
+    assert not result.has_errors
+    skew = {"cell_source": "user", "box_mode": "lengths", "box_angles": [90.0, 90.0, 100.0]}
+    result = gen.generate(embedded("CO"), _settings(**npt, **skew))
+    assert any("Nose-Hoover" in m for level, m in result.issues if level == "ERROR")
+
+
+def test_tail_correction_only_in_a_periodic_box():
+    def mix(**changes):
+        return _lines(gen.generate(embedded("CO"), _settings(**changes)).input_text, "pair_modify")[0]
+
+    assert mix().endswith("tail yes")
+    assert "tail" not in mix(tail_correction=False)
+    assert "tail" not in mix(cell_source="user", user_periodic=False)
+
+
+def test_truncated_coulomb_of_a_partly_periodic_cell_is_reported():
+    mol = embedded("CO")
+    record = {"lattice": [[30, 0, 0], [0, 30, 0], [0, 0, 30]], "pbc": [True, True, False]}
+    mol.SetProp("moleditpy_cell", json.dumps(record))
+    issues = gen.generate(mol, _settings()).issues
+    assert any("not periodic in all directions" in m for level, m in issues if level == "WARNING")
+
+
 def test_check_only_script():
     result = gen.generate(embedded("CO"), _settings(constrain_h=True))
     text = writer.build_input_script(
@@ -199,8 +262,13 @@ def test_check_only_script():
 
 
 def test_validation_flags_problems():
+    crowded = gen.generate(embedded("CC(C)(C)C"), _settings())
+    crowded.topology.shake_bond_types = list(range(len(crowded.topology.bond_types)))
+    problems = writer.validate(crowded.topology, crowded.box, _settings())
+    assert any("at most 3" in m for level, m in problems if level == "ERROR")
     methane = gen.generate(embedded("C"), _settings(constrain_h=True))
-    assert any("at most 3" in m for level, m in methane.issues if level == "ERROR")
+    assert not methane.has_errors
+    assert any("CH4" in m for level, m in methane.issues if level == "WARNING")
     npt = gen.generate(
         embedded("CO"), _settings(ensemble="npt", cell_source="user", user_periodic=False)
     )

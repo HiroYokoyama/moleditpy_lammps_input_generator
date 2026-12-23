@@ -77,8 +77,8 @@ No extra packages are needed: the plugin uses only what MoleditPy already ships
 
 ### Keeping the cell
 
-RDKit does not keep custom molecule properties when MoleditPy takes an undo
-snapshot or saves a project, so `moleditpy_cell` can disappear after an edit.
+Before MoleditPy 5.4.0, undo snapshots and project files drop custom molecule
+properties, so `moleditpy_cell` can disappear after an edit.
 Once the dialog has used a `moleditpy_cell`, the plugin remembers it, saves it in the
 project file (`.pmeprj`) and puts it back on the molecule after the project is
 loaded.

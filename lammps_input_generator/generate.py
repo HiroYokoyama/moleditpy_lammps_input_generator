@@ -10,7 +10,13 @@ import numpy as np
 from . import cell as cellmod
 from . import writer
 from .mdff import load_mdff
-from .topology import LammpsTopology, build_elements_only, build_from_mdff, build_from_uff
+from .topology import (
+    LammpsTopology,
+    build_elements_only,
+    build_from_mdff,
+    build_from_uff,
+    opposite_neighbours,
+)
 
 
 @dataclass
@@ -84,7 +90,11 @@ class TopologyCache:
         )
         extra: tuple = ()
         if source == "uff":
-            extra = (settings.get("charge_method"), bool(settings.get("constrain_h")))
+            extra = (
+                settings.get("charge_method"),
+                bool(settings.get("constrain_h")),
+                tuple(sorted(opposite_neighbours(mol))),
+            )
         elif source == "mdff":
             path = settings.get("mdff_path", "")
             try:
@@ -117,6 +127,7 @@ def build_topology(mol, settings: dict, elements, masses) -> LammpsTopology:
         return build_from_mdff(
             mdff,
             elements,
+            host_bonds=[(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()],
             dihedral_style=settings.get("dihedral_style", "auto"),
             constrain_h=bool(settings.get("constrain_h", False)),
         )

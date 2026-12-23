@@ -8,7 +8,8 @@ Optional fields accepted beyond the required core:
 
 * ``constraints``: ``[{"i", "j", "r0"}]`` (``b0`` is accepted as an alias)
 * ``settles``: ``{"i", "doh", "dhh"}`` or a list of those (rigid water,
-  ``i`` is the oxygen; the two hydrogens follow it)
+  ``i`` is the oxygen; the two hydrogens follow it, or are the other two atoms
+  of a three-atom molecule type)
 """
 
 from __future__ import annotations
@@ -190,7 +191,7 @@ def _parse_molecule_type(raw: dict[str, Any], position: int) -> MdffMoleculeType
     for n, settle in enumerate(settles_raw):
         sw = f"{where} settles {n}"
         oxygen = _index(settle.get("i", 0), n_atoms, sw)
-        if oxygen + 2 >= n_atoms:
+        if n_atoms != 3 and oxygen + 2 >= n_atoms:
             raise MdffError(f"{sw}: the two hydrogens must follow the oxygen")
         doh = _float(_require(settle, "doh", sw), sw)
         dhh = _float(_require(settle, "dhh", sw), sw)
@@ -281,6 +282,15 @@ def load_mdff(path: str) -> Mdff:
     except json.JSONDecodeError as exc:
         raise MdffError(f"{path} is not valid JSON: {exc}") from exc
     return parse_mdff(data, path=path)
+
+
+def settle_atoms(settle: dict[str, float], n_atoms: int) -> tuple[int, int, int]:
+    """(oxygen, hydrogen, hydrogen) of a settles entry; a lone water may have any atom order."""
+    oxygen = int(settle["i"])
+    if n_atoms == 3:
+        first, second = (k for k in range(3) if k != oxygen)
+        return oxygen, first, second
+    return oxygen, oxygen + 1, oxygen + 2
 
 
 def resolve_system(mdff: Mdff, n_host_atoms: int) -> list[MdffSystemEntry]:

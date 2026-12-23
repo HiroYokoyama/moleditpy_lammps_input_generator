@@ -226,6 +226,48 @@ def test_constraints_and_h_bond_shake_get_their_own_types():
     assert (0, 1) not in shaken
 
 
+@pytest.mark.parametrize("order", ["OHH", "HOH", "HHO"])
+def test_rigid_water_in_any_atom_order(order):
+    oxygen = order.index("O")
+    water = {
+        "name": "SOL",
+        "atoms": [_atom(e, e, e + "W", mass=16.0 if e == "O" else 1.0) for e in order],
+        "settles": {"i": oxygen, "doh": 0.1, "dhh": 0.1633},
+    }
+    topo = build_from_mdff(parse_mdff(_doc([water])), list(order))
+    hydrogens = {k for k in range(3) if k != oxygen}
+    assert {frozenset(b[1:]) for b in topo.bonds} == {frozenset((oxygen, h)) for h in hydrogens}
+    assert [a[2] for a in topo.angles] == [oxygen]
+    assert set(topo.angles[0][1::2]) == hydrogens
+    assert topo.special_lj == (0.0, 0.0, 0.5)
+
+
+def _xh4(constraints):
+    return {
+        "name": "MET",
+        "atoms": [_atom("C", "C", "CT")] + [_atom(f"H{k}", "H", "HC", mass=1.0) for k in range(4)],
+        "bonds": [{"i": 0, "j": k, "r0": 0.109, "k": 280000.0} for k in range(1, 5)],
+        "constraints": [{"i": 0, "j": k, "r0": 0.11} for k in range(1, 5)] if constraints else [],
+    }
+
+
+@pytest.mark.parametrize("constraints, constrain_h", [(True, False), (False, True)])
+def test_xh4_centres_keep_flexible_bonds(constraints, constrain_h):
+    topo = build_from_mdff(parse_mdff(_doc([_xh4(constraints)])), list("CHHHH") * 2, "auto", constrain_h)
+    assert topo.shake_bond_types == [] and len(topo.bonds) == 8
+    assert topo.bond_types[0][1] == pytest.approx(1.09)  # its own length, not the constraint's
+    assert any(w.startswith("2 centre(s)") for w in topo.warnings)
+
+
+def test_file_of_an_isomer_is_refused():
+    mdff = parse_mdff(_doc([_butane_like()]))
+    chain = [(0, 1), (1, 2), (2, 3), (4, 5), (5, 6), (6, 7)]
+    build_from_mdff(mdff, ["C"] * 8, host_bonds=chain)
+    build_from_mdff(mdff, ["C"] * 8, host_bonds=chain[:3])  # second copy without bonds
+    with pytest.raises(MdffError, match="isomer"):
+        build_from_mdff(mdff, ["C"] * 8, host_bonds=[*chain[:4], (5, 6), (5, 7)])
+
+
 def test_element_mismatch_and_coverage_errors():
     mdff = parse_mdff(
         _doc([_butane_like()], system=[{"type": "BUT", "count": 1, "atom_offset": 0}])

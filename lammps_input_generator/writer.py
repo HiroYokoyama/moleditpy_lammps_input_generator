@@ -36,6 +36,7 @@ def default_settings() -> dict:
         "box_angles": [90.0, 90.0, 90.0],
         "user_periodic": True,
         "pair_cutoff": 10.0,
+        "tail_correction": True,
         "kspace": "pppm",
         "kspace_accuracy": 1.0e-4,
         "ensemble": "nvt",
@@ -51,6 +52,7 @@ def default_settings() -> dict:
         "pressure": 1.0,
         "tdamp": 100.0,
         "pdamp": 1000.0,
+        "bulk_modulus": 22000.0,  # water, in the pressure unit of the run
         "timestep": 1.0,
         "steps": 100000,
         "seed": 12345,
@@ -321,9 +323,20 @@ def _ensemble_fixes(topo: LammpsTopology, box, settings: dict, units: str) -> li
                 lines.append("fix             integrate all nve")
                 lines.extend(thermostat_fix())
             lines.append(
-                f"fix             barostat all press/berendsen {berendsen_coupling} {p} {p} {pdamp}"
+                f"fix             barostat all press/berendsen {berendsen_coupling} {p} {p} {pdamp} "
+                f"modulus {_fmt(float(settings.get('bulk_modulus', 22000.0)))}"
             )
     return lines
+
+
+def _ordered_fixes(topo: LammpsTopology, box, settings: dict, units: str):
+    """(fixes up to fix shake, fixes after it): shake must see every added force."""
+    fixes = _ensemble_fixes(topo, box, settings, units)
+    first = [line for line in fixes if " langevin " in line]
+    shake = _shake_fix(topo)
+    if shake:
+        first.append(shake)
+    return first, [line for line in fixes if line not in first]
 
 
 def _dump_lines(topo: LammpsTopology, settings: dict, names: dict[str, str]) -> list[str]:
@@ -380,7 +393,8 @@ def build_input_script(
     if topo.kind == "molecular":
         pair, kspace = pair_style_of(topo, box, settings)
         out.append(pair)
-        out.append(f"pair_modify     mix {topo.mixing}")
+        tail = " tail yes" if all(box.pbc) and settings.get("tail_correction", True) else ""
+        out.append(f"pair_modify     mix {topo.mixing}{tail}")
         if kspace:
             out.append(kspace)
         if topo.bonds:
@@ -399,7 +413,8 @@ def build_input_script(
     elif topo.kind == "reaxff":
         out.append(f"read_data       {names['data']}")
         out.append("")
-        out.append("pair_style      reaxff NULL")
+        qeq = "" if settings.get("reax_qeq", True) else " checkqeq no"
+        out.append(f"pair_style      reaxff NULL{qeq}")
         ffield = str(settings.get("reax_ffield", "ffield.reax")).strip()
         if any(c.isspace() for c in ffield):
             ffield = f'"{ffield}"'
@@ -441,14 +456,15 @@ def build_input_script(
     shake = _shake_fix(topo)
     dump = _dump_lines(topo, settings, names)
 
+    first_fixes, other_fixes = _ordered_fixes(topo, box, settings, units)
+
     if check_only:
-        if shake:
-            out.append(shake)
+        out.extend(first_fixes)
         if ensemble != "minimize":
             out.append(
                 f"timestep        {_fmt(_time(float(settings.get('timestep', 1.0)), units))}"
             )
-            out.extend(_ensemble_fixes(topo, box, settings, units))
+            out.extend(other_fixes)
         out.append("run             0")
         return "\n".join(out) + "\n"
 
@@ -468,16 +484,19 @@ def build_input_script(
             out.append("reset_timestep  0")
             out.append("")
         out.append(f"# ---------- {ensemble.upper()} molecular dynamics ----------")
-        if shake:
-            out.append(shake)
+        out.extend(first_fixes)
         temp = _fmt(float(settings.get("temperature", 300.0)))
         rot = "no" if any(box.pbc) else "yes"
         out.append(
             f"velocity        all create {temp} {int(settings.get('seed', 12345))} "
             f"mom yes rot {rot} dist gaussian"
         )
-        out.extend(_ensemble_fixes(topo, box, settings, units))
+        out.extend(other_fixes)
         out.append(f"timestep        {_fmt(_time(float(settings.get('timestep', 1.0)), units))}")
+        if ensemble == "nve" and shake and float(temp) > 0.0:
+            out.append("# the constraints take part of the kinetic energy: set the temperature again")
+            out.append("run             0")
+            out.append(f"velocity        all scale {temp}")
         out.extend(dump)
         restart = int(settings.get("restart_every", 0))
         if restart > 0:
@@ -569,11 +588,22 @@ def validate(
         issues.append(("ERROR", "NVT/NPT target temperature must be greater than 0 K"))
     if settings.get("ensemble") == "npt" and not all(box.pbc):
         issues.append(("ERROR", "NPT needs a fully periodic box"))
-    if settings.get("coupling") == "tri" and settings.get("ensemble") == "npt":
-        if not box.triclinic:
-            issues.append(("INFO", "tri coupling needs a triclinic box; aniso is written instead"))
-        elif settings.get("barostat") == "berendsen":
-            issues.append(("INFO", "Berendsen barostat does not support tri coupling; aniso is written instead"))
+    if settings.get("coupling") == "tri" and settings.get("ensemble") == "npt" and not box.triclinic:
+        issues.append(("INFO", "tri coupling needs a triclinic box; aniso is written instead"))
+    if (
+        settings.get("ensemble") == "npt"
+        and settings.get("barostat") == "berendsen"
+        and box.triclinic
+    ):
+        issues.append(
+            (
+                "ERROR",
+                (
+                    "LAMMPS does not run the Berendsen barostat with a triclinic box; "
+                    "choose the Nose-Hoover barostat"
+                ),
+            )
+        )
     cutoff = float(settings.get("pair_cutoff", 10.0))
     if topo.kind == "molecular" and all(box.pbc):
         width = min(box.widths())
@@ -589,12 +619,32 @@ def validate(
             )
     if (
         topo.kind == "molecular"
-        and settings.get("kspace") == "none"
-        and all(box.pbc)
-        and any(abs(q) > 1e-12 for q in topo.charges)
+        and any(box.pbc)
+        and pair_style_of(topo, box, settings)[0].split()[1] == "lj/cut/coul/cut"
     ):
+        text = "charges without a long-range solver: Coulomb is truncated at the cutoff"
+        if not all(box.pbc):
+            text += " because the box is not periodic in all directions"
+        issues.append(("WARNING", text))
+    if topo.kind == "reaxff" and not settings.get("reax_qeq", True):
         issues.append(
-            ("WARNING", "charges without a long-range solver: Coulomb is truncated at the cutoff")
+            (
+                "WARNING",
+                (
+                    "without charge equilibration ReaxFF uses the charges of the data file, "
+                    "which are all 0"
+                ),
+            )
+        )
+    if topo.kind == "other" and atom_style_of(topo, settings) == "charge":
+        issues.append(
+            (
+                "WARNING",
+                (
+                    "every charge in the data file is 0; set the charges yourself if the "
+                    "potential uses them"
+                ),
+            )
         )
     for note in box.notes:
         issues.append(("INFO", note))
