@@ -28,6 +28,19 @@ class Generated:
         return any(level == "ERROR" for level, _ in self.issues)
 
 
+def molecule_stamp(mol):
+    """A value that changes with the atoms, bonds, coordinates or properties of the molecule."""
+    if mol is None:
+        return None
+    from rdkit import Chem
+
+    options = Chem.PropertyPickleOptions
+    # Without private and computed properties: reading the molecule can add those.
+    flags = int(options.MolProps) | int(options.AtomProps)
+    flags |= int(getattr(options, "CoordsAsDouble", 0))
+    return id(mol), hash(mol.ToBinary(flags))
+
+
 def molecule_arrays(mol):
     """(elements, masses, positions) of an RDKit molecule with a conformer."""
     if mol is None or mol.GetNumAtoms() == 0:
@@ -138,6 +151,8 @@ def generate(
     data_text = writer.build_data_file(topo, box, settings, version)
     input_text = writer.build_input_script(topo, box, settings, version)
     issues = writer.validate(topo, box, settings, host_elements=elements)
+    if cell.incomplete:
+        issues.append(("WARNING", cellmod.INCOMPLETE_CRYSTAL))
     return Generated(
         topology=topo,
         box=box,
