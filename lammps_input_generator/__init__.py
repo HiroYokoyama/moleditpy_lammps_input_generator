@@ -204,7 +204,8 @@ def initialize(context):
                     logger.warning("%s: could not apply loaded state: %s", PLUGIN_NAME, exc)
 
     def handle_reset():
-        global _dialog_opened
+        global _cell_restore_pending, _dialog_opened
+        _cell_restore_pending = False
         remembered_cell.clear()
         dlg = context.get_window(WINDOW_ID)
         if dlg is not None and dlg.isVisible():

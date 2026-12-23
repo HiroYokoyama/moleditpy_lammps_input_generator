@@ -80,6 +80,7 @@ def context():
     plugin.initialize(ctx)
     yield ctx
     plugin._context = None
+    plugin._cell_restore_pending = False
     plugin._dialog_opened = False
     plugin.current_settings.clear()
     plugin.current_settings.update(original)
