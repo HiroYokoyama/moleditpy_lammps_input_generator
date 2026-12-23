@@ -28,7 +28,15 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .cell_model import cell_from_viewer_structure, cell_vectors, lattice_parameters
+from .cell_model import (
+    OCCUPANCY_PROPERTY,
+    SITE_LABEL_PROPERTY,
+    cell_from_viewer_structure,
+    cell_vectors,
+    lattice_parameters,
+    molecule_cell_from_property,
+    structure_warnings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +200,28 @@ def find_cif_viewer(main_window):
     except Exception as exc:  # noqa: BLE001  # pragma: no cover - host internals guard
         logger.debug("CIF Viewer widget scan failed: %s", exc)
     return None
+
+
+def crystal_warnings(mol, record="") -> list[str]:
+    """Warnings a crystal shown by another generator brought along; ``record`` is the kept cell."""
+    try:
+        if mol.HasProp(CELL_PROPERTY):
+            record = mol.GetProp(CELL_PROPERTY)
+        if not record:
+            return []
+        notes = json.loads(record)
+        if not (notes.get("incomplete") or notes.get("vacancies")) and not any(
+            atom.HasProp(OCCUPANCY_PROPERTY) or atom.HasProp(SITE_LABEL_PROPERTY)
+            for atom in mol.GetAtoms()
+        ):
+            return []  # not worth building a cell of a large MD system
+        # The shared reader takes fully periodic records only; a slab lacks its atoms as well.
+        mol = type(mol)(mol)
+        mol.SetProp(CELL_PROPERTY, json.dumps({**notes, "pbc": [True, True, True]}))
+        cell = molecule_cell_from_property(mol)
+        return [] if cell is None else structure_warnings(cell)
+    except (AttributeError, TypeError, ValueError):
+        return []  # an unusable record is reported where the box is read
 
 
 def viewer_shows_part(structure) -> bool:

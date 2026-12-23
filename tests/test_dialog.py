@@ -287,3 +287,18 @@ def test_box_of_an_unexpanded_crystal_is_warned_about(make_dialog):
     structure.is_asymmetric_unit_only = False
     dlg.update_preview()
     assert "only the asymmetric unit" not in dlg.checks_view.toPlainText()
+
+
+def test_warning_of_a_previewed_crystal_is_shown(make_dialog):
+    mol = _boxed_molecule()
+    record = json.loads(mol.GetProp("moleditpy_cell"))
+    dlg = make_dialog(mol)
+    assert "asymmetric unit" not in dlg.checks_view.toPlainText()
+    mol.SetProp("moleditpy_cell", json.dumps({**record, "incomplete": True}))
+    mol.GetAtomWithIdx(0).SetProp("moleditpy_occupancy", "0.5")
+    dlg.update_preview()
+    assert "asymmetric unit" in dlg.checks_view.toPlainText()
+    assert "partially occupied" in dlg.checks_view.toPlainText()
+    mol.ClearProp("moleditpy_cell")  # as an undo does
+    dlg.update_preview()
+    assert "asymmetric unit" in dlg.checks_view.toPlainText()

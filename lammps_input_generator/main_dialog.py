@@ -601,11 +601,13 @@ class LammpsInputDialog(QDialog):
             logger.debug("%s: generation failed", PLUGIN_NAME, exc_info=True)
             self._show_error(str(exc))
             return
+        record = self.remembered_cell.get("cell", "") if self._remembered_cell_info(mol) else ""
+        result.issues += [("WARNING", text) for text in cellmod.crystal_warnings(mol, record)]
         self._generated = result
         if result.cell.source == cellmod.CELL_PROPERTY:
             self.remembered_cell.clear()
             self.remembered_cell.update(
-                {"cell": result.cell.to_json(), "n_atoms": mol.GetNumAtoms()}
+                {"cell": mol.GetProp(cellmod.CELL_PROPERTY), "n_atoms": mol.GetNumAtoms()}
             )
 
         self.input_preview.setPlainText(result.input_text)
